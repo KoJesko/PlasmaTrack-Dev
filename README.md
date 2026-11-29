@@ -58,3 +58,6 @@ The plugin, the Windows toolchain and the installer have their own steps in
 PolyForm Noncommercial 1.0.0: reuse and modification allowed, no commercial use. See
 `LICENSE.md` and `NOTICE`. Third-party components keep their own licenses (see
 `THIRD_PARTY_NOTICES.md`).
+
+# Think before you mod:
+I can answer any question you may have about the workings of the code, why it was coded the way it was, and why it needs to run the way it does. This includes longevity concerns. You may ask in the issues section of GitHub. I am open to constructive criticism and forks (according to license). Bring it on!
