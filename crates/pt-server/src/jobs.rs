@@ -144,7 +144,11 @@ fn thinning(job: &Job<Segs>, max: usize) -> (usize, HashSet<u64>) {
     (k, keep)
 }
 
-/// Keeps every k-th point of a list, the ends of each run, and kept seqs.
+/// Keeps every k-th point of a list, the ends of each run and of each
+/// teleport, and kept seqs. A teleport (ferry, train, F7) does not start a run:
+/// only its first point says so (`after_teleport`). Dropping that point joined
+/// both sides into one drive, a straight counted line across the water
+/// (Port Hardy → Prince Rupert, 2026-12-21).
 struct Thinner<'a> {
     k: usize,
     n: usize,
@@ -160,7 +164,7 @@ impl<'a> Thinner<'a> {
     }
 
     fn push(&mut self, p: Point) {
-        let edge = self.prev.as_ref().is_none_or(|q| q.run != p.run || q.truck != p.truck);
+        let edge = p.after_teleport || self.prev.as_ref().is_none_or(|q| q.run != p.run || q.truck != p.truck);
         if edge && self.k > 1 {
             // The last point of the run before.
             if let Some(q) = self.prev.take() {
@@ -227,6 +231,10 @@ pub async fn load_view<H: Host>(h: &H, job_id: &str, max: usize) -> ApiResult<Op
     Ok(Some((job, m.sess_ids)))
 }
 
+/// Raised whenever [`Thinner`] keeps different points, so cached views are
+/// built again. 2: the ends of each teleport.
+const VIEW_VERSION: u32 = 2;
+
 /// Segment reads in flight at once when a view is built from the data.
 const VIEW_READS_AT_ONCE: usize = 16;
 
@@ -238,9 +246,10 @@ struct View {
 
 /// Named after the stored description (`meta_z`, its gzip bytes as stored), so
 /// a job stored again gets a new view and an old one is never served.
+/// [`VIEW_VERSION`] does the same when the thinning itself changes.
 fn view_key(job_id: &str, meta_z: &[u8], max: usize) -> String {
     let mut bytes = meta_z.to_vec();
-    bytes.extend_from_slice(format!("|{max}").as_bytes());
+    bytes.extend_from_slice(format!("|{max}|v{VIEW_VERSION}").as_bytes());
     format!("jobs/{job_id}/view-{}.json.gz", &util::sha256_hex(&bytes)[..16])
 }
 
@@ -1429,4 +1438,53 @@ pub fn detail_json(row: &Row, user: &User, cfg: &Config) -> Value {
     v["distance_by_scale_class"] = s["distance_by_scale_class"].clone();
     v["public_notes"] = public_notes(&row.s("outcome"), &s, discard.as_deref(), cfg.rules.speed_penalty_factor).into();
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(seq: u64) -> Point {
+        Point {
+            sess: 0,
+            seq,
+            wall_ms: seq as i64,
+            sim_us: seq,
+            run: 1,
+            speed_mps: 20.0,
+            odometer_km: Some(seq as f64),
+            fuel_l: None,
+            pos: Some([seq as f64, 0.0, 0.0]),
+            game_time_min: None,
+            local_scale: 20.0,
+            cargo_loaded: true,
+            trailer_connected: true,
+            truck: 0,
+            mp_time_offset: 0,
+            truckersmp: false,
+            mp_mod: None,
+            after_teleport: false,
+            cargo_damage: None,
+        }
+    }
+
+    /// A ferry inside one run: the view keeps both its ends, so the map draws
+    /// the crossing and not a straight drive.
+    #[test]
+    fn thinning_keeps_both_ends_of_a_teleport() {
+        let keep = HashSet::new();
+        let mut t = Thinner::new(10, 100, &keep);
+        for seq in 0..100 {
+            let mut p = pt(seq);
+            p.after_teleport = seq == 55;
+            t.push(p);
+        }
+        let seqs: Vec<u64> = t.out.iter().map(|p| p.seq).collect();
+        assert!(seqs.contains(&54) && seqs.contains(&55), "{seqs:?}");
+        assert!(t.out.iter().find(|p| p.seq == 55).unwrap().after_teleport);
+        assert!(t.out.len() < 20, "still thinned: {seqs:?}");
+        let mut sorted = seqs.clone();
+        sorted.dedup();
+        assert_eq!(sorted, seqs, "no point twice");
+    }
 }
